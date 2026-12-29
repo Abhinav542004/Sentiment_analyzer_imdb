@@ -1,0 +1,116 @@
+# Sentiment Analyzer
+
+End-to-end text sentiment analysis project built with Hugging Face Transformers, PyTorch, scikit-learn, and Streamlit.
+
+## Project Structure
+
+```text
+Sentiment_Analysis/
+├── data/               # Preprocessed CSV datasets (gitignored)
+├── notebooks/          # Exploratory data analysis and evaluation notebooks
+├── src/
+│   ├── preprocess.py   # Dataset loading, cleaning, and stratified splitting
+│   ├── train.py        # DistilBERT fine-tuning and evaluation script
+│   └── predict.py      # Inference utilities and CLI
+├── app/
+│   └── main.py         # Streamlit web application
+├── models/             # Saved model checkpoints (gitignored)
+├── requirements.txt
+└── README.md
+```
+
+## Setup (Windows + NVIDIA RTX 5050)
+
+1. Create and activate a virtual environment (Python 3.10–3.12 recommended for PyTorch CUDA wheels):
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   ```
+
+2. Install PyTorch with CUDA 12.8 support and project dependencies:
+
+   ```powershell
+   pip install torch --index-url https://download.pytorch.org/whl/cu128
+   pip install -r requirements.txt
+   ```
+
+## Usage
+
+### 1. Preprocess Dataset
+
+Loads a 5,000-row balanced subset of the IMDB dataset, cleans HTML tags and whitespace, and creates an 80/20 stratified train/test split in `data/`:
+
+```powershell
+python src/preprocess.py
+```
+
+### 2. Train the Model
+
+Fine-tunes `distilbert-base-uncased` on `data/train.csv` with mixed precision on CUDA and saves the best checkpoint to `models/`:
+
+```powershell
+python src/train.py
+```
+
+### 3. Run CLI Inference
+
+```powershell
+python src/predict.py "An unforgettable movie with great performances!"
+```
+
+### 4. Launch the Streamlit App
+
+Supports both single-review analysis and batch CSV upload with downloadable predictions:
+
+```powershell
+streamlit run app/main.py
+```
+
+### 5. Explore EDA & Evaluation Notebook
+
+Open `notebooks/01_eda_and_evaluation.ipynb` in your IDE (install `ipykernel` in `.venv` if prompted to select a Jupyter kernel):
+
+```powershell
+pip install ipykernel
+```
+
+## Model Metrics & Tuned Configuration
+
+### Best Checkpoint Metrics (`models/metrics.json`)
+
+Evaluated on the held-out 1,000-row stratified test split (`data/test.csv`) using `distilbert-base-uncased` (best checkpoint selected by F1 at epoch 3):
+
+| Metric | Value |
+| --- | --- |
+| Validation Accuracy | `88.80%` |
+| Validation F1 Score | `88.50%` |
+| Validation Precision | `90.93%` |
+| Validation Recall | `86.20%` |
+| Validation Loss | `0.3598` |
+
+### Per-Epoch Training Log
+
+| Epoch | Train Loss | Val Loss | Val Accuracy | Val F1 |
+| --- | --- | --- | --- | --- |
+| 1 / 3 | `0.4395` | `0.3107` | `87.80%` | `88.22%` |
+| 2 / 3 | `0.2123` | `0.3234` | `89.00%` | `88.49%` |
+| 3 / 3 | `0.1265` | `0.3598` | `88.80%` | `88.50%` |
+
+### Inference Evaluation (`notebooks/01_eda_and_evaluation.ipynb`)
+
+Running full-precision (`float32`) inference via `src/predict.py` on `data/test.csv` (`1,000` reviews):
+
+- **Test Accuracy**: `88.70%` (`113 / 1,000` misclassified)
+- **Negative (`500` rows)**: Precision `0.8672`, Recall `0.9140`, F1 `0.8900`
+- **Positive (`500` rows)**: Precision `0.9091`, Recall `0.8600`, F1 `0.8839`
+- **Confusion Matrix (`Actual \ Predicted`)**:
+  - `Negative`: `457` predicted Negative, `43` predicted Positive
+  - `Positive`: `70` predicted Negative, `430` predicted Positive
+
+### Key Tweaks & Hyperparameters
+
+- **Balanced Subset (`src/preprocess.py`)**: `5,000` reviews (`2,500` Negative / `2,500` Positive) sampled from `stanfordnlp/imdb` with `seed=42`, HTML entities unescaped, HTML tags (e.g., `<br />`) stripped, whitespace normalized, and split `80/20` stratified (`4,000` train / `1,000` test).
+- **Model & Tokenization (`src/train.py`)**: `distilbert-base-uncased` with `max_length=256` and `DataCollatorWithPadding` (dynamic batch padding).
+- **Training Setup**: `epochs=3`, `batch_size=16` (train) / `32` (eval), `AdamW` (`lr=2e-5`, `weight_decay=0.01`), `10%` linear warmup + linear decay, gradient norm clipping at `1.0`.
+- **GPU Acceleration**: Mixed precision (`torch.bfloat16` via `torch.amp.autocast`) on NVIDIA GeForce RTX 5050 Laptop GPU (`8.55 GB` VRAM, CUDA `12.8`).

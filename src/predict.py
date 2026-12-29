@@ -1,0 +1,248 @@
+"""Inference utilities and CLI for the fine-tuned sentiment classifier."""
+
+import argparse
+from collections.abc import Sequence
+from dataclasses import dataclass
+import html
+import json
+from pathlib import Path
+import re
+
+import pandas as pd
+import torch
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MODEL_DIR = PROJECT_ROOT / "models"
+DEFAULT_MAX_LENGTH = 256
+
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+WHITESPACE_RE = re.compile(r"\s+")
+
+
+@dataclass(frozen=True)
+class SentimentPrediction:
+    """Structured sentiment prediction result for a single input text."""
+
+    text: str
+    label: str
+    label_id: int
+    confidence: float
+    probabilities: dict[str, float]
+
+
+def normalize_text(text: str) -> str:
+    """Clean raw HTML tags and extra whitespace to match training inputs."""
+    cleaned = html.unescape(text)
+    cleaned = HTML_TAG_RE.sub(" ", cleaned)
+    return WHITESPACE_RE.sub(" ", cleaned).strip()
+
+
+class SentimentPredictor:
+    """Loads a saved Hugging Face classifier and runs sentiment inference."""
+
+    def __init__(
+        self,
+        model_dir: Path | str = DEFAULT_MODEL_DIR,
+        max_length: int = DEFAULT_MAX_LENGTH,
+        device: str | None = None,
+    ) -> None:
+        """Initialize tokenizer and model from a saved checkpoint directory.
+
+        Args:
+            model_dir: Directory containing saved model weights and tokenizer.
+            max_length: Maximum token length for truncation.
+            device: Explicit torch device (e.g., ``"cuda"`` or ``"cpu"``).
+                Defaults to CUDA when available.
+
+        Raises:
+            FileNotFoundError: If ``model_dir`` or ``config.json`` is missing.
+        """
+        self.model_dir = Path(model_dir)
+        if not (self.model_dir / "config.json").exists():
+            raise FileNotFoundError(
+                f"No trained model found in {self.model_dir}. "
+                "Run `python src/train.py` first."
+            )
+
+        target_device = device or (
+            "cuda" if torch.cuda.is_available() else "cpu"
+        )
+        self.device = torch.device(target_device)
+        self.max_length = max_length
+
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            self.model_dir
+        ).to(self.device)
+        self.model.eval()
+
+        raw_id2label = getattr(self.model.config, "id2label", None) or {
+            0: "Negative",
+            1: "Positive",
+        }
+        self.id2label = {int(k): str(v) for k, v in raw_id2label.items()}
+
+    def predict(self, text: str) -> SentimentPrediction:
+        """Predict sentiment for a single review string."""
+        if not isinstance(text, str) or not normalize_text(text):
+            raise ValueError("Input text must be a non-empty string.")
+        return self.predict_batch([text])[0]
+
+    @torch.inference_mode()
+    def predict_batch(
+        self,
+        texts: Sequence[str],
+        batch_size: int = 32,
+    ) -> list[SentimentPrediction]:
+        """Predict sentiment for a sequence of review strings.
+
+        Args:
+            texts: Sequence of non-empty input strings.
+            batch_size: Number of inputs processed per forward pass.
+
+        Returns:
+            List of ``SentimentPrediction`` instances matching ``texts``.
+
+        Raises:
+            ValueError: If ``texts`` is empty or contains blank strings.
+        """
+        if not texts:
+            raise ValueError("texts must contain at least one item.")
+
+        cleaned_texts = [normalize_text(item) for item in texts]
+        if any(not item for item in cleaned_texts):
+            raise ValueError("All input texts must be non-empty.")
+
+        results: list[SentimentPrediction] = []
+        for start in range(0, len(cleaned_texts), batch_size):
+            chunk = cleaned_texts[start : start + batch_size]
+            encoded = self.tokenizer(
+                chunk,
+                padding=True,
+                truncation=True,
+                max_length=self.max_length,
+                return_tensors="pt",
+            )
+            encoded = {k: v.to(self.device) for k, v in encoded.items()}
+
+            logits = self.model(**encoded).logits
+            probs = torch.softmax(logits, dim=-1).cpu()
+
+            for text_item, prob_row in zip(chunk, probs):
+                label_id = int(torch.argmax(prob_row).item())
+                label = self.id2label.get(label_id, str(label_id))
+                confidence = float(prob_row[label_id].item())
+                prob_map = {
+                    self.id2label.get(idx, str(idx)): float(val.item())
+                    for idx, val in enumerate(prob_row)
+                }
+                results.append(
+                    SentimentPrediction(
+                        text=text_item,
+                        label=label,
+                        label_id=label_id,
+                        confidence=confidence,
+                        probabilities=prob_map,
+                    )
+                )
+
+        return results
+
+
+def predict_dataframe(
+    df: pd.DataFrame,
+    text_column: str,
+    predictor: SentimentPredictor,
+    batch_size: int = 32,
+) -> pd.DataFrame:
+    """Append sentiment predictions and class probabilities to a DataFrame.
+
+    Args:
+        df: Input DataFrame containing a text column to score.
+        text_column: Name of the column containing review texts.
+        predictor: Loaded ``SentimentPredictor`` instance.
+        batch_size: Batch size passed to ``predictor.predict_batch``.
+
+    Returns:
+        Copy of ``df`` with ``predicted_sentiment``, ``confidence``,
+        ``prob_positive``, and ``prob_negative`` columns appended.
+
+    Raises:
+        ValueError: If ``df`` is empty or ``text_column`` does not exist.
+    """
+    if df.empty:
+        raise ValueError("Uploaded CSV contains no rows.")
+    if text_column not in df.columns:
+        raise ValueError(f"Column '{text_column}' was not found in CSV.")
+
+    result_df = df.copy()
+    raw_texts = result_df[text_column].fillna("").astype(str).tolist()
+    normalized = [normalize_text(item) for item in raw_texts]
+
+    valid_indices = [idx for idx, text in enumerate(normalized) if text]
+    labels: list[str] = ["Skipped (empty)"] * len(result_df)
+    confidences: list[float | None] = [None] * len(result_df)
+    pos_probs: list[float | None] = [None] * len(result_df)
+    neg_probs: list[float | None] = [None] * len(result_df)
+
+    if valid_indices:
+        valid_texts = [normalized[idx] for idx in valid_indices]
+        predictions = predictor.predict_batch(
+            valid_texts,
+            batch_size=batch_size,
+        )
+        for row_idx, pred in zip(valid_indices, predictions):
+            labels[row_idx] = pred.label
+            confidences[row_idx] = pred.confidence
+            pos_probs[row_idx] = pred.probabilities.get("Positive", 0.0)
+            neg_probs[row_idx] = pred.probabilities.get("Negative", 0.0)
+
+    result_df["predicted_sentiment"] = labels
+    result_df["confidence"] = confidences
+    result_df["prob_positive"] = pos_probs
+    result_df["prob_negative"] = neg_probs
+    return result_df
+
+
+def load_training_metrics(
+    model_dir: Path | str = DEFAULT_MODEL_DIR,
+) -> dict[str, float | int | str] | None:
+    """Load saved evaluation metrics JSON if present in ``model_dir``."""
+    metrics_path = Path(model_dir) / "metrics.json"
+    if not metrics_path.exists():
+        return None
+    return json.loads(metrics_path.read_text(encoding="utf-8"))
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse command-line arguments for sentiment inference."""
+    parser = argparse.ArgumentParser(
+        description="Run sentiment prediction on input text."
+    )
+    parser.add_argument(
+        "text",
+        type=str,
+        help="Input review text to classify.",
+    )
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        default=DEFAULT_MODEL_DIR,
+        help="Directory containing the fine-tuned model.",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Run CLI sentiment inference."""
+    args = parse_args()
+    predictor = SentimentPredictor(model_dir=args.model_dir)
+    prediction = predictor.predict(args.text)
+    print(f"Sentiment  : {prediction.label}")
+    print(f"Confidence : {prediction.confidence:.2%}")
+    print(f"Scores     : {prediction.probabilities}")
+
+
+if __name__ == "__main__":
+    main()
