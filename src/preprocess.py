@@ -8,11 +8,11 @@ train-test split to ``data/train.csv`` and ``data/test.csv``.
 import argparse
 import html
 import logging
-from pathlib import Path
 import re
+from pathlib import Path
 
-from datasets import load_dataset
 import pandas as pd
+from datasets import load_dataset
 from sklearn.model_selection import train_test_split
 
 LOGGER = logging.getLogger(__name__)

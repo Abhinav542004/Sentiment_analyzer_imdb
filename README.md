@@ -19,8 +19,8 @@ Sentiment_Analysis/
 ├── scripts/
 │   └── deploy_hf.py    # Upload model + create/update the Docker Space
 ├── models/             # Saved model checkpoints (gitignored)
-├── requirements.txt        # Local GPU training dependencies
-├── requirements-deploy.txt # CPU-only runtime dependencies for deployment
+├── requirements.txt        # Runtime + cloud dependencies (CPU-only PyTorch, pinned)
+├── requirements-train.txt  # Extra packages for local preprocessing/training
 ├── Dockerfile              # Optional container image for any host
 └── README.md
 ```
@@ -34,12 +34,16 @@ Sentiment_Analysis/
    .\.venv\Scripts\Activate.ps1
    ```
 
-2. Install PyTorch with CUDA 12.8 support and project dependencies:
+2. Install PyTorch with CUDA 12.8 support, then runtime and training dependencies:
 
    ```powershell
-   pip install torch --index-url https://download.pytorch.org/whl/cu128
+   pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
    pip install -r requirements.txt
+   pip install -r requirements-train.txt   # needed for preprocess.py / train.py
    ```
+
+   `requirements.txt` defaults to CPU PyTorch for free cloud hosting; installing
+   CUDA PyTorch first satisfies its `torch` pin so GPU training still works.
 
 ## Usage
 
@@ -137,30 +141,22 @@ Hugging Face Hub instead:
 
 ### Streamlit Community Cloud (free, recommended)
 
-A minimal `deploy` branch contains only the app (`app/main.py`,
-`src/predict.py`), CPU-only `requirements.txt`, and a short README.
+The app deploys directly from the `main` branch. `requirements.txt` is
+CPU-only and pinned, so every push to `main` rebuilds the live app with a
+lightweight dependency set.
 
 1. Go to <https://share.streamlit.io> and sign in with GitHub.
 2. Click **Create app** → **Deploy a public app from GitHub**.
 3. Fill in:
    - **Repository:** `Abhinav542004/Sentiment_analyzer_imdb`
-   - **Branch:** `deploy`
+   - **Branch:** `main`
    - **Main file path:** `app/main.py`
-   - **Python version:** `3.12` (Advanced settings)
+   - **Python version:** `3.12` (or your default; 3.14 also works)
 4. Click **Deploy**. First boot takes a few minutes while dependencies
    install and the model downloads from the Hugging Face Hub.
 
-After changing `app/main.py` or `src/predict.py` on `main`, refresh the
-`deploy` branch so Streamlit Cloud picks up the change:
-
-```powershell
-git worktree add ..\sentiment-deploy deploy
-Copy-Item app\main.py ..\sentiment-deploy\app\main.py
-Copy-Item src\predict.py ..\sentiment-deploy\src\predict.py
-git -C ..\sentiment-deploy commit -am "Sync deploy branch"
-git -C ..\sentiment-deploy push
-git worktree remove ..\sentiment-deploy
-```
+Changes pushed to `main` redeploy automatically. Optionally add a read-only
+`HF_TOKEN` under **Settings → Secrets** to raise Hugging Face Hub rate limits.
 
 ### Hugging Face Hub (model hosting) and Spaces
 

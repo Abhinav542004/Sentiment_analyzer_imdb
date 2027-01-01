@@ -1,0 +1,4 @@
+# Extra dependencies for dataset preprocessing and model training.
+# Used only locally; not needed to run the app or deploy it.
+datasets>=3.0.0
+scikit-learn>=1.5.0

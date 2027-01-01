@@ -9,17 +9,17 @@ best checkpoint plus ``metrics.json`` into ``models/``.
 import argparse
 import json
 import logging
-from pathlib import Path
 import random
+from pathlib import Path
 
 import pandas as pd
+import torch
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
     precision_score,
     recall_score,
 )
-import torch
 from torch.optim import AdamW
 from torch.utils.data import DataLoader, Dataset
 from transformers import (

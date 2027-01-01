@@ -34,7 +34,7 @@ MODEL_ID_PLACEHOLDER = "{{MODEL_ID}}"
 SPACE_FILES = {
     "README.md": PROJECT_ROOT / "deploy" / "space" / "README.md",
     "Dockerfile": PROJECT_ROOT / "Dockerfile",
-    "requirements-deploy.txt": PROJECT_ROOT / "requirements-deploy.txt",
+    "requirements.txt": PROJECT_ROOT / "requirements.txt",
     "app/main.py": PROJECT_ROOT / "app" / "main.py",
     "src/predict.py": PROJECT_ROOT / "src" / "predict.py",
 }

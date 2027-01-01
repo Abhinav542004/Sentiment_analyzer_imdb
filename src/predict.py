@@ -1,17 +1,18 @@
 """Inference utilities and CLI for the fine-tuned sentiment classifier."""
 
 import argparse
-from collections.abc import Sequence
-from dataclasses import dataclass
 import html
 import json
 import os
-from pathlib import Path
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
-from huggingface_hub import hf_hub_download
+import numpy as np
 import pandas as pd
 import torch
+from huggingface_hub import hf_hub_download
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -125,7 +126,9 @@ class SentimentPredictor:
 
         self.tokenizer = AutoTokenizer.from_pretrained(source)
         self.model = AutoModelForSequenceClassification.from_pretrained(
-            source
+            source,
+            low_cpu_mem_usage=True,
+            dtype=torch.float32,
         ).to(self.device)
         self.model.eval()
 
@@ -146,12 +149,16 @@ class SentimentPredictor:
         self,
         texts: Sequence[str],
         batch_size: int = 32,
+        *,
+        normalized: bool = False,
     ) -> list[SentimentPrediction]:
         """Predict sentiment for a sequence of review strings.
 
         Args:
             texts: Sequence of non-empty input strings.
             batch_size: Number of inputs processed per forward pass.
+            normalized: Set True when ``texts`` were already passed through
+                ``normalize_text`` to skip repeated cleaning.
 
         Returns:
             List of ``SentimentPrediction`` instances matching ``texts``.
@@ -162,7 +169,11 @@ class SentimentPredictor:
         if not texts:
             raise ValueError("texts must contain at least one item.")
 
-        cleaned_texts = [normalize_text(item) for item in texts]
+        cleaned_texts = (
+            list(texts)
+            if normalized
+            else [normalize_text(item) for item in texts]
+        )
         if any(not item for item in cleaned_texts):
             raise ValueError("All input texts must be non-empty.")
 
@@ -179,14 +190,14 @@ class SentimentPredictor:
             encoded = {k: v.to(self.device) for k, v in encoded.items()}
 
             logits = self.model(**encoded).logits
-            probs = torch.softmax(logits, dim=-1).cpu()
+            probs = torch.softmax(logits, dim=-1).cpu().numpy()
 
             for text_item, prob_row in zip(chunk, probs):
-                label_id = int(torch.argmax(prob_row).item())
+                label_id = int(np.argmax(prob_row))
                 label = self.id2label.get(label_id, str(label_id))
-                confidence = float(prob_row[label_id].item())
+                confidence = float(prob_row[label_id])
                 prob_map = {
-                    self.id2label.get(idx, str(idx)): float(val.item())
+                    self.id2label.get(idx, str(idx)): float(val)
                     for idx, val in enumerate(prob_row)
                 }
                 results.append(
@@ -243,6 +254,7 @@ def predict_dataframe(
         predictions = predictor.predict_batch(
             valid_texts,
             batch_size=batch_size,
+            normalized=True,
         )
         for row_idx, pred in zip(valid_indices, predictions):
             labels[row_idx] = pred.label
@@ -270,7 +282,7 @@ def load_training_metrics(
     try:
         downloaded = hf_hub_download(repo_id=source, filename="metrics.json")
         return json.loads(Path(downloaded).read_text(encoding="utf-8"))
-    except Exception:
+    except Exception:  # noqa: BLE001 - metrics are optional
         return None
 
 

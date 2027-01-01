@@ -9,7 +9,7 @@ ENV PIP_NO_CACHE_DIR=1 \
     STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
     SENTIMENT_MODEL_ID=Abhik542004/imdb-distilbert-sentiment
 
-COPY requirements-deploy.txt ./requirements.txt
+COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app

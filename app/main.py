@@ -1,7 +1,9 @@
 """Streamlit web interface for IMDB text sentiment analysis."""
 
-from pathlib import Path
+import hashlib
+import io
 import sys
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -10,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.predict import (  # noqa: E402
+from src.predict import (
     DEFAULT_MODEL_DIR,
     SentimentPredictor,
     is_hub_model_id,
@@ -35,6 +37,12 @@ SAMPLE_REVIEWS = {
 def get_predictor(model_source: str) -> SentimentPredictor:
     """Load and cache the fine-tuned sentiment predictor across reruns."""
     return SentimentPredictor(model_dir=model_source)
+
+
+@st.cache_data(show_spinner=False)
+def get_metrics(model_source: str) -> dict | None:
+    """Load and cache validation metrics across reruns."""
+    return load_training_metrics(model_source)
 
 
 def set_sample_text(text: str) -> None:
@@ -66,7 +74,7 @@ try:
 except Exception as exc:  # noqa: BLE001 - show Hub/network errors in the UI
     model_error = f"{type(exc).__name__}: {exc}"
 
-metrics = load_training_metrics(model_source) if predictor else None
+metrics = get_metrics(str(model_source)) if predictor else None
 
 with st.sidebar:
     st.subheader("Model status")
@@ -132,14 +140,15 @@ if mode == "Batch CSV":
     )
 
     if uploaded_file is not None:
-        file_sig = (uploaded_file.name, uploaded_file.size)
+        file_bytes = uploaded_file.getvalue()
+        file_sig = hashlib.sha256(file_bytes).hexdigest()
         if st.session_state["batch_file_sig"] != file_sig:
             st.session_state["batch_file_sig"] = file_sig
             st.session_state["batch_results"] = None
 
         try:
-            input_df = pd.read_csv(uploaded_file)
-        except Exception as exc:
+            input_df = pd.read_csv(io.BytesIO(file_bytes))
+        except Exception as exc:  # noqa: BLE001 - show parse error in UI
             st.error(
                 f"Could not read the uploaded CSV file: {exc}",
                 title="Invalid CSV file",
