@@ -17,7 +17,7 @@ Sentiment_Analysis/
 ├── deploy/
 │   └── space/README.md # Hugging Face Space metadata and card
 ├── scripts/
-│   └── deploy_hf.py    # One-command model + Space deployment script
+│   └── deploy_hf.py    # Upload model + create/update the Docker Space
 ├── models/             # Saved model checkpoints (gitignored)
 ├── requirements.txt        # Local GPU training dependencies
 ├── requirements-deploy.txt # CPU-only runtime dependencies for deployment
@@ -122,6 +122,8 @@ Running full-precision (`float32`) inference via `src/predict.py` on `data/test.
 - **GPU Acceleration**: Mixed precision (`torch.bfloat16` via `torch.amp.autocast`) on NVIDIA GeForce RTX 5050 Laptop GPU (`8.55 GB` VRAM, CUDA `12.8`).
 
 ## Deployment
+
+Live app: <https://sentimentanalyzerimdb.streamlit.app/>
 
 The app automatically loads the trained model in this order:
 
