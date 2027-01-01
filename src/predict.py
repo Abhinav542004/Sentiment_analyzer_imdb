@@ -2,9 +2,11 @@
 
 import argparse
 import html
+import inspect
 import json
 import os
 import re
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +20,10 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL_DIR = PROJECT_ROOT / "models"
 DEFAULT_MODEL_ID = "Abhik542004/imdb-distilbert-sentiment"
+DEFAULT_ONNX_MODEL_ID = "Abhik542004/imdb-distilbert-sentiment-onnx"
 MODEL_ID_ENV_VAR = "SENTIMENT_MODEL_ID"
+ONNX_MODEL_ID_ENV_VAR = "SENTIMENT_ONNX_MODEL_ID"
+ONNX_MODEL_FILENAME = "model_int8.onnx"
 DEFAULT_MAX_LENGTH = 256
 
 HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -123,6 +128,26 @@ class SentimentPredictor:
         )
         self.device = torch.device(target_device)
         self.max_length = max_length
+        self.backend = "torch"
+        self.onnx_model_id: str | None = None
+        self.model = None
+        self._onnx_session = None
+        self._onnx_input_names: set[str] = set()
+
+        if is_hub_model_id(source):
+            onnx_repo_id = os.environ.get(
+                ONNX_MODEL_ID_ENV_VAR, DEFAULT_ONNX_MODEL_ID
+            )
+            if onnx_repo_id:
+                try:
+                    self._load_onnx(onnx_repo_id)
+                    return
+                except Exception as exc:  # noqa: BLE001 - fall back to PyTorch
+                    warnings.warn(
+                        f"Could not load ONNX model '{onnx_repo_id}' "
+                        f"({exc}); falling back to PyTorch.",
+                        stacklevel=2,
+                    )
 
         self.tokenizer = AutoTokenizer.from_pretrained(source)
         self.model = AutoModelForSequenceClassification.from_pretrained(
@@ -137,6 +162,58 @@ class SentimentPredictor:
             1: "Positive",
         }
         self.id2label = {int(k): str(v) for k, v in raw_id2label.items()}
+
+    def _load_onnx(self, repo_id: str) -> None:
+        """Load the quantized ONNX model and tokenizer from a Hub repo."""
+        import onnxruntime as ort
+
+        model_path = hf_hub_download(
+            repo_id=repo_id, filename=ONNX_MODEL_FILENAME
+        )
+        config_path = hf_hub_download(repo_id=repo_id, filename="config.json")
+        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        raw_id2label = config.get("id2label") or {
+            0: "Negative",
+            1: "Positive",
+        }
+
+        self.tokenizer = AutoTokenizer.from_pretrained(repo_id)
+        self._onnx_session = ort.InferenceSession(
+            model_path, providers=["CPUExecutionProvider"]
+        )
+        self._onnx_input_names = {
+            item.name for item in self._onnx_session.get_inputs()
+        }
+        self.device = torch.device("cpu")
+        self.onnx_model_id = repo_id
+        self.backend = "onnx"
+        self.id2label = {int(k): str(v) for k, v in raw_id2label.items()}
+
+    def _build_predictions(
+        self,
+        texts: Sequence[str],
+        probs: np.ndarray,
+    ) -> list[SentimentPrediction]:
+        """Convert a batch of class probabilities into prediction objects."""
+        results: list[SentimentPrediction] = []
+        for text_item, prob_row in zip(texts, probs):
+            label_id = int(np.argmax(prob_row))
+            label = self.id2label.get(label_id, str(label_id))
+            confidence = float(prob_row[label_id])
+            prob_map = {
+                self.id2label.get(idx, str(idx)): float(val)
+                for idx, val in enumerate(prob_row)
+            }
+            results.append(
+                SentimentPrediction(
+                    text=text_item,
+                    label=label,
+                    label_id=label_id,
+                    confidence=confidence,
+                    probabilities=prob_map,
+                )
+            )
+        return results
 
     def predict(self, text: str) -> SentimentPrediction:
         """Predict sentiment for a single review string."""
@@ -180,35 +257,43 @@ class SentimentPredictor:
         results: list[SentimentPrediction] = []
         for start in range(0, len(cleaned_texts), batch_size):
             chunk = cleaned_texts[start : start + batch_size]
-            encoded = self.tokenizer(
-                chunk,
-                padding=True,
-                truncation=True,
-                max_length=self.max_length,
-                return_tensors="pt",
-            )
-            encoded = {k: v.to(self.device) for k, v in encoded.items()}
-
-            logits = self.model(**encoded).logits
-            probs = torch.softmax(logits, dim=-1).cpu().numpy()
-
-            for text_item, prob_row in zip(chunk, probs):
-                label_id = int(np.argmax(prob_row))
-                label = self.id2label.get(label_id, str(label_id))
-                confidence = float(prob_row[label_id])
-                prob_map = {
-                    self.id2label.get(idx, str(idx)): float(val)
-                    for idx, val in enumerate(prob_row)
-                }
-                results.append(
-                    SentimentPrediction(
-                        text=text_item,
-                        label=label,
-                        label_id=label_id,
-                        confidence=confidence,
-                        probabilities=prob_map,
-                    )
+            if self.backend == "onnx":
+                encoded_np = self.tokenizer(
+                    chunk,
+                    padding=True,
+                    truncation=True,
+                    max_length=self.max_length,
+                    return_tensors="np",
                 )
+                feed = {
+                    key: np.asarray(value)
+                    for key, value in encoded_np.items()
+                    if key in self._onnx_input_names
+                }
+                logits = self._onnx_session.run(None, feed)[0]
+                shifted = logits - logits.max(axis=-1, keepdims=True)
+                exp_logits = np.exp(shifted)
+                probs = exp_logits / exp_logits.sum(axis=-1, keepdims=True)
+            else:
+                encoded = self.tokenizer(
+                    chunk,
+                    padding=True,
+                    truncation=True,
+                    max_length=self.max_length,
+                    return_tensors="pt",
+                )
+                accepted = set(
+                    inspect.signature(self.model.forward).parameters
+                )
+                encoded = {
+                    key: value.to(self.device)
+                    for key, value in encoded.items()
+                    if key in accepted
+                }
+                logits = self.model(**encoded).logits
+                probs = torch.softmax(logits, dim=-1).cpu().numpy()
+
+            results.extend(self._build_predictions(chunk, probs))
 
         return results
 

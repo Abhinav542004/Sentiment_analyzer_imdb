@@ -79,8 +79,11 @@ metrics = get_metrics(str(model_source)) if predictor else None
 with st.sidebar:
     st.subheader("Model status")
     if predictor is not None:
+        backend_label = (
+            "ONNX INT8" if predictor.backend == "onnx" else "PyTorch"
+        )
         st.success(
-            f"Loaded on {predictor.device.type.upper()}",
+            f"Loaded on {predictor.device.type.upper()} · {backend_label}",
             title="Model ready",
             icon=":material/check_circle:",
         )
@@ -101,6 +104,8 @@ with st.sidebar:
             )
         if is_hub_model_id(model_source):
             st.caption(f"Model source: `{model_source}`")
+        if predictor.backend == "onnx" and predictor.onnx_model_id:
+            st.caption(f"ONNX model: `{predictor.onnx_model_id}`")
     else:
         st.warning(
             "Could not load the sentiment model.",

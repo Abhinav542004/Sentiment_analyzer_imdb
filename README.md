@@ -138,6 +138,13 @@ Trained weights are too large for plain GitHub, so they are hosted on the
 Hugging Face Hub instead:
 <https://huggingface.co/Abhik542004/imdb-distilbert-sentiment>.
 
+When loading from the Hub, the app uses the INT8-quantized ONNX model
+(<https://huggingface.co/Abhik542004/imdb-distilbert-sentiment-onnx>, ~67 MB,
+~2× faster on CPU) and automatically falls back to the PyTorch checkpoint if
+the ONNX repo is unavailable. Local `models/` checkpoints always use PyTorch.
+Set `SENTIMENT_ONNX_MODEL_ID` to another repo id to override, or to an empty
+string to disable the ONNX backend.
+
 ### Streamlit Community Cloud (free, recommended)
 
 The app deploys directly from the `main` branch. `requirements.txt` is
