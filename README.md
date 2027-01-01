@@ -14,8 +14,14 @@ Sentiment_Analysis/
 │   └── predict.py      # Inference utilities and CLI
 ├── app/
 │   └── main.py         # Streamlit web application
+├── deploy/
+│   └── space/README.md # Hugging Face Space metadata and card
+├── scripts/
+│   └── deploy_hf.py    # One-command model + Space deployment script
 ├── models/             # Saved model checkpoints (gitignored)
-├── requirements.txt
+├── requirements.txt        # Local GPU training dependencies
+├── requirements-deploy.txt # CPU-only runtime dependencies for deployment
+├── Dockerfile              # Optional container image for any host
 └── README.md
 ```
 
@@ -114,3 +120,73 @@ Running full-precision (`float32`) inference via `src/predict.py` on `data/test.
 - **Model & Tokenization (`src/train.py`)**: `distilbert-base-uncased` with `max_length=256` and `DataCollatorWithPadding` (dynamic batch padding).
 - **Training Setup**: `epochs=3`, `batch_size=16` (train) / `32` (eval), `AdamW` (`lr=2e-5`, `weight_decay=0.01`), `10%` linear warmup + linear decay, gradient norm clipping at `1.0`.
 - **GPU Acceleration**: Mixed precision (`torch.bfloat16` via `torch.amp.autocast`) on NVIDIA GeForce RTX 5050 Laptop GPU (`8.55 GB` VRAM, CUDA `12.8`).
+
+## Deployment (Hugging Face Spaces)
+
+The app automatically loads the trained model in this order:
+
+1. Local checkpoint in `models/` (if `models/config.json` exists)
+2. Hugging Face model id from the `SENTIMENT_MODEL_ID` environment variable
+3. Default Hub model id: `Abhik542004/imdb-distilbert-sentiment`
+
+Trained weights are too large for plain GitHub, so they are hosted on the
+Hugging Face Hub instead. The Space runs on free CPU hardware using
+`requirements-deploy.txt`.
+
+### One-time login
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+pip install -U huggingface_hub
+hf auth login
+```
+
+Paste a **Write** token from <https://huggingface.co/settings/tokens>.
+
+### Deploy (model + Space in one command)
+
+```powershell
+python scripts/deploy_hf.py
+```
+
+This script:
+
+1. Uploads `models/` to `https://huggingface.co/Abhik542004/imdb-distilbert-sentiment`
+2. Creates/updates the Docker Space (running the Streamlit app) at
+   `https://huggingface.co/spaces/Abhik542004/imdb-sentiment-analyzer`
+3. Uploads `app/main.py`, `src/predict.py`, `requirements-deploy.txt` (as the
+   Space's `requirements.txt`), and the Space card from `deploy/space/README.md`
+4. Sets the Space variable `SENTIMENT_MODEL_ID` to the uploaded model id
+
+The Space builds for a minute or two, then goes live at the URL above.
+Re-run the same command after any code change to redeploy. Useful flags:
+
+```powershell
+python scripts/deploy_hf.py --skip-model           # only update the Space
+python scripts/deploy_hf.py --skip-space           # only re-upload the model
+python scripts/deploy_hf.py --private              # private repo + Space
+```
+
+### Configuration
+
+- `SENTIMENT_MODEL_ID` overrides the Hub model id (default
+  `Abhik542004/imdb-distilbert-sentiment`).
+- A local `models/config.json` always takes precedence over the Hub id, so
+  to test the Hub-backed path locally, temporarily rename `models/` or run
+  from a clone that has no `models/` folder:
+
+  ```powershell
+  Rename-Item models models_local
+  streamlit run app/main.py
+  Rename-Item models_local models
+  ```
+
+### Docker (optional, any host)
+
+```powershell
+docker build -t sentiment-analyzer .
+docker run -p 8501:8501 sentiment-analyzer
+```
+
+Then open <http://localhost:8501>. The image downloads the model from the
+Hugging Face Hub at startup (`SENTIMENT_MODEL_ID` build arg/env).

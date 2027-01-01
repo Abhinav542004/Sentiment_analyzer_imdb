@@ -13,8 +13,10 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.predict import (  # noqa: E402
     DEFAULT_MODEL_DIR,
     SentimentPredictor,
+    is_hub_model_id,
     load_training_metrics,
     predict_dataframe,
+    resolve_model_source,
 )
 
 SAMPLE_REVIEWS = {
@@ -30,9 +32,9 @@ SAMPLE_REVIEWS = {
 
 
 @st.cache_resource
-def get_predictor(model_dir_str: str) -> SentimentPredictor:
+def get_predictor(model_source: str) -> SentimentPredictor:
     """Load and cache the fine-tuned sentiment predictor across reruns."""
-    return SentimentPredictor(model_dir=Path(model_dir_str))
+    return SentimentPredictor(model_dir=model_source)
 
 
 def set_sample_text(text: str) -> None:
@@ -56,14 +58,19 @@ st.caption(
     "DistilBERT."
 )
 
-model_config_path = DEFAULT_MODEL_DIR / "config.json"
-model_ready = model_config_path.exists()
-metrics = load_training_metrics(DEFAULT_MODEL_DIR) if model_ready else None
+model_source = resolve_model_source(DEFAULT_MODEL_DIR)
+predictor: SentimentPredictor | None = None
+model_error: str | None = None
+try:
+    predictor = get_predictor(str(model_source))
+except Exception as exc:  # noqa: BLE001 - show Hub/network errors in the UI
+    model_error = f"{type(exc).__name__}: {exc}"
+
+metrics = load_training_metrics(model_source) if predictor else None
 
 with st.sidebar:
     st.subheader("Model status")
-    if model_ready:
-        predictor = get_predictor(str(DEFAULT_MODEL_DIR))
+    if predictor is not None:
         st.success(
             f"Loaded on {predictor.device.type.upper()}",
             title="Model ready",
@@ -84,20 +91,25 @@ with st.sidebar:
                 f"Base model: `{metrics.get('model_name', 'distilbert')}` "
                 f"(epoch {metrics.get('best_epoch', '-')})"
             )
+        if is_hub_model_id(model_source):
+            st.caption(f"Model source: `{model_source}`")
     else:
         st.warning(
-            "Run `python src/train.py` first to train and save the model.",
-            title="Model not found",
+            "Could not load the sentiment model.",
+            title="Model not available",
             icon=":material/warning:",
         )
 
-if not model_ready:
-    st.warning(
-        "No trained model checkpoint was found in `models/`. Run "
-        "`python src/preprocess.py` (if not done) followed by "
-        "`python src/train.py` in your terminal, then refresh this page.",
-        title="Model not trained yet",
-        icon=":material/model_training:",
+if predictor is None:
+    st.error(
+        "Could not load the sentiment model from "
+        f"`{model_source}`.\n\n"
+        "- **Local:** run `python src/train.py` to create `models/`.\n"
+        "- **Cloud:** upload the model to Hugging Face Hub (see the "
+        "Deployment section in the README) or set `SENTIMENT_MODEL_ID`.\n\n"
+        f"**Details:** {model_error}",
+        title="Model not available",
+        icon=":material/error:",
     )
     st.stop()
 

@@ -1,0 +1,16 @@
+.git/
+.gitignore
+.venv/
+venv/
+.env
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Local data and checkpoints are not needed in the image; the app loads
+# the trained model from Hugging Face Hub via SENTIMENT_MODEL_ID.
+data/
+models/
+notebooks/

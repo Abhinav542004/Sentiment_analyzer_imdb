@@ -5,19 +5,54 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import html
 import json
+import os
 from pathlib import Path
 import re
 
+from huggingface_hub import hf_hub_download
 import pandas as pd
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL_DIR = PROJECT_ROOT / "models"
+DEFAULT_MODEL_ID = "Abhik542004/imdb-distilbert-sentiment"
+MODEL_ID_ENV_VAR = "SENTIMENT_MODEL_ID"
 DEFAULT_MAX_LENGTH = 256
 
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"\s+")
+HUB_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
+
+
+def is_hub_model_id(model_source: Path | str) -> bool:
+    """Return True when ``model_source`` looks like a Hugging Face repo id."""
+    source = str(model_source)
+    return not Path(source).expanduser().is_dir() and bool(
+        HUB_REPO_ID_RE.match(source)
+    )
+
+
+def resolve_model_source(
+    model_dir: Path | str = DEFAULT_MODEL_DIR,
+    model_id: str | None = None,
+) -> Path | str:
+    """Choose which model to load: local checkpoint first, then Hub.
+
+    Args:
+        model_dir: Local directory that may contain a trained checkpoint.
+        model_id: Optional Hugging Face model repo id override.
+
+    Returns:
+        The local checkpoint directory when it contains ``config.json``;
+        otherwise the Hub model id from ``model_id``, the
+        ``SENTIMENT_MODEL_ID`` environment variable, or
+        ``DEFAULT_MODEL_ID``.
+    """
+    local_dir = Path(model_dir).expanduser()
+    if (local_dir / "config.json").exists():
+        return local_dir
+    return model_id or os.environ.get(MODEL_ID_ENV_VAR) or DEFAULT_MODEL_ID
 
 
 @dataclass(frozen=True)
@@ -47,22 +82,39 @@ class SentimentPredictor:
         max_length: int = DEFAULT_MAX_LENGTH,
         device: str | None = None,
     ) -> None:
-        """Initialize tokenizer and model from a saved checkpoint directory.
+        """Initialize tokenizer and model from a local dir or Hub repo id.
 
         Args:
-            model_dir: Directory containing saved model weights and tokenizer.
+            model_dir: Local directory containing saved model weights and
+                tokenizer, or a Hugging Face Hub model id such as
+                ``"Abhik542004/imdb-distilbert-sentiment"``.
             max_length: Maximum token length for truncation.
             device: Explicit torch device (e.g., ``"cuda"`` or ``"cpu"``).
                 Defaults to CUDA when available.
 
         Raises:
-            FileNotFoundError: If ``model_dir`` or ``config.json`` is missing.
+            FileNotFoundError: If a local ``model_dir`` or its
+                ``config.json`` is missing.
         """
-        self.model_dir = Path(model_dir)
-        if not (self.model_dir / "config.json").exists():
+        self.model_source = str(model_dir)
+        local_path = Path(self.model_source).expanduser()
+        self.model_dir: Path | None = None
+
+        if local_path.is_dir():
+            self.model_dir = local_path
+            if not (local_path / "config.json").exists():
+                raise FileNotFoundError(
+                    f"No trained model found in {local_path}. "
+                    "Run `python src/train.py` first."
+                )
+            source: Path | str = local_path
+        elif is_hub_model_id(self.model_source):
+            source = self.model_source
+        else:
             raise FileNotFoundError(
-                f"No trained model found in {self.model_dir}. "
-                "Run `python src/train.py` first."
+                f"No trained model found in {local_path}. "
+                "Run `python src/train.py` first, or point to a "
+                "Hugging Face model id."
             )
 
         target_device = device or (
@@ -71,9 +123,9 @@ class SentimentPredictor:
         self.device = torch.device(target_device)
         self.max_length = max_length
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
+        self.tokenizer = AutoTokenizer.from_pretrained(source)
         self.model = AutoModelForSequenceClassification.from_pretrained(
-            self.model_dir
+            source
         ).to(self.device)
         self.model.eval()
 
@@ -208,11 +260,18 @@ def predict_dataframe(
 def load_training_metrics(
     model_dir: Path | str = DEFAULT_MODEL_DIR,
 ) -> dict[str, float | int | str] | None:
-    """Load saved evaluation metrics JSON if present in ``model_dir``."""
-    metrics_path = Path(model_dir) / "metrics.json"
-    if not metrics_path.exists():
+    """Load saved evaluation metrics JSON for a local or Hub checkpoint."""
+    source = str(model_dir)
+    metrics_path = Path(source).expanduser() / "metrics.json"
+    if metrics_path.exists():
+        return json.loads(metrics_path.read_text(encoding="utf-8"))
+    if not is_hub_model_id(source):
         return None
-    return json.loads(metrics_path.read_text(encoding="utf-8"))
+    try:
+        downloaded = hf_hub_download(repo_id=source, filename="metrics.json")
+        return json.loads(Path(downloaded).read_text(encoding="utf-8"))
+    except Exception:
+        return None
 
 
 def parse_args() -> argparse.Namespace:
@@ -227,9 +286,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--model-dir",
-        type=Path,
-        default=DEFAULT_MODEL_DIR,
-        help="Directory containing the fine-tuned model.",
+        type=str,
+        default=str(resolve_model_source()),
+        help=(
+            "Local directory containing the fine-tuned model, or a Hugging "
+            f"Face model id (default: local models/ if present, else "
+            f"{DEFAULT_MODEL_ID})."
+        ),
     )
     return parser.parse_args()
 
