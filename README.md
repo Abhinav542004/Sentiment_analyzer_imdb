@@ -121,7 +121,7 @@ Running full-precision (`float32`) inference via `src/predict.py` on `data/test.
 - **Training Setup**: `epochs=3`, `batch_size=16` (train) / `32` (eval), `AdamW` (`lr=2e-5`, `weight_decay=0.01`), `10%` linear warmup + linear decay, gradient norm clipping at `1.0`.
 - **GPU Acceleration**: Mixed precision (`torch.bfloat16` via `torch.amp.autocast`) on NVIDIA GeForce RTX 5050 Laptop GPU (`8.55 GB` VRAM, CUDA `12.8`).
 
-## Deployment (Hugging Face Spaces)
+## Deployment
 
 The app automatically loads the trained model in this order:
 
@@ -130,41 +130,56 @@ The app automatically loads the trained model in this order:
 3. Default Hub model id: `Abhik542004/imdb-distilbert-sentiment`
 
 Trained weights are too large for plain GitHub, so they are hosted on the
-Hugging Face Hub instead. The Space runs on free CPU hardware using
-`requirements-deploy.txt`.
+Hugging Face Hub instead:
+<https://huggingface.co/Abhik542004/imdb-distilbert-sentiment>.
 
-### One-time login
+### Streamlit Community Cloud (free, recommended)
+
+A minimal `deploy` branch contains only the app (`app/main.py`,
+`src/predict.py`), CPU-only `requirements.txt`, and a short README.
+
+1. Go to <https://share.streamlit.io> and sign in with GitHub.
+2. Click **Create app** → **Deploy a public app from GitHub**.
+3. Fill in:
+   - **Repository:** `Abhinav542004/Sentiment_analyzer_imdb`
+   - **Branch:** `deploy`
+   - **Main file path:** `app/main.py`
+   - **Python version:** `3.12` (Advanced settings)
+4. Click **Deploy**. First boot takes a few minutes while dependencies
+   install and the model downloads from the Hugging Face Hub.
+
+After changing `app/main.py` or `src/predict.py` on `main`, refresh the
+`deploy` branch so Streamlit Cloud picks up the change:
+
+```powershell
+git worktree add ..\sentiment-deploy deploy
+Copy-Item app\main.py ..\sentiment-deploy\app\main.py
+Copy-Item src\predict.py ..\sentiment-deploy\src\predict.py
+git -C ..\sentiment-deploy commit -am "Sync deploy branch"
+git -C ..\sentiment-deploy push
+git worktree remove ..\sentiment-deploy
+```
+
+### Hugging Face Hub (model hosting) and Spaces
+
+The model is already uploaded to the Hub. Hugging Face no longer supports
+`streamlit` as a Space SDK, and Docker Spaces now require a paid **PRO**
+plan. If you have PRO, `scripts/deploy_hf.py` can still publish it as a
+Docker Space:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-pip install -U huggingface_hub
-hf auth login
+hf auth login                     # paste a Write token
+python scripts/deploy_hf.py --skip-model
 ```
 
-Paste a **Write** token from <https://huggingface.co/settings/tokens>.
-
-### Deploy (model + Space in one command)
+Useful flags:
 
 ```powershell
-python scripts/deploy_hf.py
-```
-
-This script:
-
-1. Uploads `models/` to `https://huggingface.co/Abhik542004/imdb-distilbert-sentiment`
-2. Creates/updates the Docker Space (running the Streamlit app) at
-   `https://huggingface.co/spaces/Abhik542004/imdb-sentiment-analyzer`
-3. Uploads `app/main.py`, `src/predict.py`, `requirements-deploy.txt` (as the
-   Space's `requirements.txt`), and the Space card from `deploy/space/README.md`
-4. Sets the Space variable `SENTIMENT_MODEL_ID` to the uploaded model id
-
-The Space builds for a minute or two, then goes live at the URL above.
-Re-run the same command after any code change to redeploy. Useful flags:
-
-```powershell
-python scripts/deploy_hf.py --skip-model           # only update the Space
-python scripts/deploy_hf.py --skip-space           # only re-upload the model
-python scripts/deploy_hf.py --private              # private repo + Space
+python scripts/deploy_hf.py                      # upload model + create/update Space
+python scripts/deploy_hf.py --skip-model         # only update the Space
+python scripts/deploy_hf.py --skip-space         # only re-upload the model
+python scripts/deploy_hf.py --private            # private repo + Space
 ```
 
 ### Configuration

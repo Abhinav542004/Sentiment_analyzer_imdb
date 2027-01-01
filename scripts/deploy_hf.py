@@ -215,6 +215,16 @@ def main() -> int:
     except FileNotFoundError as exc:
         print(f"Error: {exc}")
         return 1
+    except HfHubHTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 402:
+            print(
+                "Error: Hugging Face requires a PRO subscription to host "
+                "Docker Spaces. Use Streamlit Community Cloud (see README) "
+                "or a HF PRO account."
+            )
+        else:
+            print(f"Error: {exc}")
+        return 1
 
     print("Done.")
     print(f"  Model: https://huggingface.co/{model_id}")
