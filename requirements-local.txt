@@ -1,0 +1,10 @@
+# Local development + GPU training dependencies (CUDA 12.8 PyTorch).
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+torch==2.11.0+cu128
+transformers==5.27.1
+huggingface_hub==2.9.0
+streamlit==1.68.0
+pandas==3.1.2
+datasets>=3.0.0
+scikit-learn>=1.5.0

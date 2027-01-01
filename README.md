@@ -19,8 +19,8 @@ Sentiment_Analysis/
 ├── scripts/
 │   └── deploy_hf.py    # Upload model + create/update the Docker Space
 ├── models/             # Saved model checkpoints (gitignored)
-├── requirements.txt        # Runtime + cloud dependencies (CPU-only PyTorch, pinned)
-├── requirements-train.txt  # Extra packages for local preprocessing/training
+├── requirements.txt        # Cloud/runtime deps (CPU-only PyTorch, pinned)
+├── requirements-local.txt  # Local dev + GPU training deps (CUDA 12.8 PyTorch)
 ├── Dockerfile              # Optional container image for any host
 └── README.md
 ```
@@ -34,16 +34,15 @@ Sentiment_Analysis/
    .\.venv\Scripts\Activate.ps1
    ```
 
-2. Install PyTorch with CUDA 12.8 support, then runtime and training dependencies:
+2. Install local development + GPU training dependencies:
 
    ```powershell
-   pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
-   pip install -r requirements.txt
-   pip install -r requirements-train.txt   # needed for preprocess.py / train.py
+   pip install -r requirements-local.txt
    ```
 
-   `requirements.txt` defaults to CPU PyTorch for free cloud hosting; installing
-   CUDA PyTorch first satisfies its `torch` pin so GPU training still works.
+   `requirements-local.txt` pins CUDA 12.8 PyTorch and includes the training
+   extras (`datasets`, `scikit-learn`). `requirements.txt` is the CPU-only
+   pinned set used by Streamlit Community Cloud, Docker, and CI.
 
 ## Usage
 

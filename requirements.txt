@@ -1,9 +1,8 @@
-# Runtime + cloud deployment dependencies (CPU-only PyTorch).
-# For local GPU training, install CUDA PyTorch first and add
-# requirements-train.txt (see README).
+# Cloud/runtime dependencies (CPU-only PyTorch, pinned).
+# For local GPU training and development use requirements-local.txt instead.
 --extra-index-url https://download.pytorch.org/whl/cpu
 
-torch==2.11.0
+torch==2.11.0+cpu
 transformers==5.27.1
 huggingface_hub==2.9.0
 streamlit==1.68.0
